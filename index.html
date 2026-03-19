@@ -1,0 +1,152 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>MS-DOS Ultimate Simulator</title>
+    <style>
+        :root { --dos-green: #33ff33; --dos-bg: #000; }
+        body { background: #1a1a1a; color: var(--dos-green); font-family: 'Courier New', monospace; margin: 0; overflow: hidden; }
+        #monitor { height: 100vh; padding: 20px; box-sizing: border-box; overflow-y: auto; background: var(--dos-bg); position: relative; }
+        #monitor::after { content: ""; position: absolute; top: 0; left: 0; width: 100%; height: 100%; background: linear-gradient(rgba(18, 16, 16, 0) 50%, rgba(0, 0, 0, 0.1) 50%); background-size: 100% 4px; pointer-events: none; }
+        #input-row { display: flex; align-items: center; }
+        #cmd-input { background: transparent; border: none; color: inherit; font-family: inherit; font-size: inherit; outline: none; flex: 1; }
+        .line { margin-bottom: 5px; white-space: pre-wrap; }
+        .cursor { display: inline-block; width: 10px; height: 1.2em; background: var(--dos-green); animation: blink 1s infinite; vertical-align: middle; }
+        @keyframes blink { 0%, 49% { opacity: 1; } 50%, 100% { opacity: 0; } }
+    </style>
+</head>
+<body>
+<div id="monitor">
+    <div id="history">
+        <div class="line">Microsoft(R) MS-DOS(R) Version 6.22</div>
+        <div class="line">VFS Initialized. Storage: LocalBrowser.</div>
+        <div class="line">Type 'HELP' for new features like COPY and BASIC.</div>
+        <div class="line"></div>
+    </div>
+    <div id="input-row">
+        <span id="prompt">C:\></span>
+        <input type="text" id="cmd-input" autofocus spellcheck="false" autocomplete="off">
+        <span class="cursor"></span>
+    </div>
+</div>
+
+<script>
+    const history = document.getElementById('history');
+    const input = document.getElementById('cmd-input');
+    const promptSpan = document.getElementById('prompt');
+    const monitor = document.getElementById('monitor');
+
+    // Load VFS from LocalStorage or use defaults
+    let vfs = JSON.parse(localStorage.getItem('dos_vfs')) || {
+        "C:": { type: "dir", content: {
+            "AUTOEXEC.BAT": { type: "file", content: "@ECHO OFF\nPROMPT $P$G" },
+            "DOS": { type: "dir", content: {} },
+            "GAMES": { type: "dir", content: {} }
+        }}
+    };
+
+    let path = ["C:"];
+
+    function save() { localStorage.setItem('dos_vfs', JSON.stringify(vfs)); }
+
+    function getPointer(pArr) {
+        let curr = vfs;
+        for (let seg of pArr) curr = curr[seg].content;
+        return curr;
+    }
+
+    const commands = {
+        'cls': () => { history.innerHTML = ''; return ''; },
+        'ver': () => "MS-DOS Version 6.22 [Enhanced]",
+        'dir': () => {
+            const dir = getPointer(path);
+            let out = ` Directory of ${path.join('\\')}\n\n`;
+            Object.keys(dir).forEach(k => {
+                let info = dir[k].type === "dir" ? "<DIR>" : dir[k].content.length + " bytes";
+                out += `${k.padEnd(15)} ${info}\n`;
+            });
+            return out;
+        },
+        'md': (args) => {
+            if (!args[0]) return "Required parameter missing";
+            const dir = getPointer(path);
+            const name = args[0].toUpperCase();
+            if (dir[name]) return "Directory already exists";
+            dir[name] = { type: "dir", content: {} };
+            save(); return "";
+        },
+        'cd': (args) => {
+            if (!args[0] || args[0] === "\\") { path = ["C:"]; }
+            else if (args[0] === "..") { if (path.length > 1) path.pop(); }
+            else {
+                const dir = getPointer(path);
+                const target = args[0].toUpperCase();
+                if (dir[target] && dir[target].type === "dir") path.push(target);
+                else return "Invalid directory";
+            }
+            promptSpan.textContent = path.join('\\') + '>';
+            return "";
+        },
+        'copy': (args) => {
+            if (args.length < 2) return "Usage: COPY [source] [destination]";
+            const dir = getPointer(path);
+            const src = args[0].toUpperCase(), dest = args[1].toUpperCase();
+            if (!dir[src]) return "File not found";
+            dir[dest] = JSON.parse(JSON.stringify(dir[src]));
+            save(); return "1 file(s) copied.";
+        },
+        'ren': (args) => {
+            if (args.length < 2) return "Usage: REN [old] [new]";
+            const dir = getPointer(path);
+            const oldN = args[0].toUpperCase(), newN = args[1].toUpperCase();
+            if (!dir[oldN]) return "File not found";
+            dir[newN] = dir[oldN];
+            delete dir[oldN];
+            save(); return "";
+        },
+        'type': (args) => {
+            const dir = getPointer(path);
+            const f = dir[args[0]?.toUpperCase()];
+            return (f && f.type === "file") ? f.content : "File not found";
+        },
+        'edit': (args) => {
+            if (!args[0]) return "Usage: EDIT [filename]";
+            const name = args[0].toUpperCase(), dir = getPointer(path);
+            const old = dir[name]?.content || "";
+            const body = prompt(`Editing ${name}:`, old);
+            if (body !== null) { dir[name] = { type: "file", content: body }; save(); return "File saved."; }
+            return "";
+        },
+        'basic': () => {
+            const code = prompt("GWBASIC Lite - Enter JS-style code to execute:");
+            try { return "OUTPUT: " + eval(code); } catch(e) { return "BASIC Error: " + e.message; }
+        },
+        'help': () => "Advanced Commands: MD, CD, RD, COPY, REN, DEL, EDIT, TYPE, BASIC, CLS, VER"
+    };
+
+    input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+            const raw = input.value.trim();
+            const [cmd, ...args] = raw.split(' ');
+            addLine(`${promptSpan.textContent}${raw}`);
+            if (cmd) {
+                const fn = commands[cmd.toLowerCase()];
+                addLine(fn ? fn(args) : `Bad command or file name: '${cmd}'`);
+            }
+            input.value = '';
+            monitor.scrollTop = monitor.scrollHeight;
+        }
+    });
+
+    function addLine(text) {
+        if (!text) return;
+        const div = document.createElement('div');
+        div.className = 'line';
+        div.textContent = text;
+        history.appendChild(div);
+    }
+
+    window.onclick = () => input.focus();
+</script>
+</body>
+</html>
